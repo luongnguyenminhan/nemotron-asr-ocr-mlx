@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nemotron ASR + OCR</title>
+<style>
+  :root {
+    --bg: #0b0f17; --panel: #131a26; --edge: #223049; --text: #e6edf6;
+    --muted: #8aa0bd; --accent: #4f9dff; --rec: #ff4d5e; --ok: #35d07f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: radial-gradient(1200px 600px at 50% -10%, #16233b, var(--bg));
+    color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .card {
+    width: min(760px, 100%); background: var(--panel); border: 1px solid var(--edge);
+    border-radius: 16px; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  .status { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #556; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+
+  .tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+  .tab {
+    flex: 1; text-align: center; padding: 10px; border-radius: 10px; cursor: pointer;
+    background: #0d1420; border: 1px solid var(--edge); color: var(--muted); font-weight: 600;
+    user-select: none;
+  }
+  .tab.active { background: #1c2a44; color: var(--text); border-color: var(--accent); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  .controls { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; }
+  button {
+    border: 0; border-radius: 10px; padding: 12px 20px; font-size: 15px; font-weight: 600;
+    color: #fff; cursor: pointer; transition: transform .05s, opacity .2s;
+  }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  #rec { background: var(--accent); }
+  #rec.recording { background: var(--rec); }
+  .copy { background: #26324a; }
+  .meter { flex: 1; height: 8px; background: #0d1420; border-radius: 6px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), var(--accent)); transition: width .06s; }
+
+  .out {
+    background: #0d1420; border: 1px solid var(--edge); border-radius: 12px; padding: 18px;
+    min-height: 200px; max-height: 46vh; overflow-y: auto; font-size: 16px; line-height: 1.7;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .final { color: var(--text); }
+  .partial { color: var(--muted); font-style: italic; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 14px; }
+  .error { color: var(--rec); font-size: 13px; margin-top: 12px; min-height: 18px; }
+
+  .drop {
+    border: 2px dashed var(--edge); border-radius: 12px; padding: 26px; text-align: center;
+    color: var(--muted); cursor: pointer; transition: border-color .15s, background .15s; margin-bottom: 16px;
+  }
+  .drop.over { border-color: var(--accent); background: #101a2c; color: var(--text); }
+  .drop img { max-height: 180px; max-width: 100%; border-radius: 8px; margin-top: 12px; }
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid #446; border-top-color: var(--accent);
+    border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="card">
+    <header>
+      <h1>🧠 On-device Nemotron</h1>
+      <div class="status"><span class="dot" id="dot"></span><span id="statusText">idle</span></div>
+    </header>
+
+    <div class="tabs">
+      <div class="tab active" data-tab="speech">🎙️ Speech</div>
+      <div class="tab" data-tab="ocr">📄 OCR</div>
+    </div>
+
+    <!-- SPEECH -->
+    <section class="panel active" id="panel-speech">
+      <div class="controls">
+        <button id="rec">Start</button>
+        <div class="meter"><i id="meterFill"></i></div>
+        <button class="copy" id="copySpeech" disabled>Copy</button>
+      </div>
+      <div class="out" id="transcript"><span class="partial">Press Start and speak…</span></div>
+      <div class="hint">Partial text is grey and updates live; final text turns solid when you stop.</div>
+      <div class="error" id="speechErr"></div>
+    </section>
+
+    <!-- OCR -->
+    <section class="panel" id="panel-ocr">
+      <div class="drop" id="drop">
+        Drop an image, click to pick, or paste (⌘V) a screenshot
+        <div id="preview"></div>
+      </div>
+      <div class="controls">
+        <button id="runOcr" disabled>Extract text</button>
+        <button class="copy" id="copyOcr" disabled>Copy</button>
+      </div>
+      <div class="out" id="ocrOut"><span class="partial">Extracted text appears here…</span></div>
+      <div class="hint">One model is resident at a time — first OCR run unloads the speech model (and vice-versa), ~a few seconds.</div>
+      <div class="error" id="ocrErr"></div>
+      <input type="file" id="file" accept="image/*" hidden />
+    </section>
+  </div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const escapeHtml = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const dot = $("dot"), statusText = $("statusText");
+const setStatus = (s, on) => { statusText.textContent = s; dot.classList.toggle("on", !!on); };
+
+// ---- tabs
+document.querySelectorAll(".tab").forEach((t) => {
+  t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((x) => x.classList.remove("active"));
+    t.classList.add("active");
+    $("panel-" + t.dataset.tab).classList.add("active");
+  };
+});
+
+// ================= SPEECH =================
+const recBtn = $("rec"), copySpeech = $("copySpeech"), transcript = $("transcript");
+const meterFill = $("meterFill"), speechErr = $("speechErr");
+let ws, audioCtx, node, stream, recording = false, finalText = "";
+
+function renderSpeech(partial) {
+  transcript.innerHTML =
+    (finalText ? `<span class="final">${escapeHtml(finalText)}</span> ` : "") +
+    (partial ? `<span class="partial">${escapeHtml(partial)}</span>` : "");
+  transcript.scrollTop = transcript.scrollHeight;
+  copySpeech.disabled = !(finalText || partial);
+}
+
+function connectWS() {
+  return new Promise((resolve, reject) => {
+    ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => { setStatus("recording", true); resolve(); };
+    ws.onclose = () => { if (recording) stopSpeech(); setStatus("idle", false); };
+    ws.onerror = () => reject(new Error("WebSocket error"));
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "partial") renderSpeech(msg.text);
+      else if (msg.type === "final") { finalText = (finalText ? finalText + " " : "") + msg.text; renderSpeech(""); }
+    };
+  });
+}
+
+async function startSpeech() {
+  speechErr.textContent = "";
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  } catch { speechErr.textContent = "Microphone denied. Allow mic access and retry."; return; }
+  await connectWS();
+  audioCtx = new AudioContext();
+  await audioCtx.audioWorklet.addModule("/static/worklet.js");
+  const src = audioCtx.createMediaStreamSource(stream);
+  node = new AudioWorkletNode(audioCtx, "downsampler");
+  node.port.onmessage = (ev) => {
+    const d = ev.data;
+    if (d.level !== undefined) meterFill.style.width = Math.min(100, d.level * 140) + "%";
+    if (d.pcm && ws && ws.readyState === WebSocket.OPEN) ws.send(d.pcm.buffer);
+  };
+  src.connect(node); node.connect(audioCtx.destination);
+  recording = true; recBtn.textContent = "Stop"; recBtn.classList.add("recording");
+}
+
+function stopSpeech() {
+  recording = false; recBtn.textContent = "Start"; recBtn.classList.remove("recording");
+  meterFill.style.width = "0%";
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: "stop" }));
+  if (node) node.disconnect();
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (audioCtx) audioCtx.close();
+}
+
+recBtn.onclick = () => (recording ? stopSpeech() : startSpeech());
+copySpeech.onclick = () => copy(copySpeech, transcript.textContent.trim());
+
+// ================= OCR =================
+const drop = $("drop"), fileInput = $("file"), preview = $("preview");
+const runOcr = $("runOcr"), copyOcr = $("copyOcr"), ocrOut = $("ocrOut"), ocrErr = $("ocrErr");
+let ocrFile = null;
+
+function setFile(f) {
+  if (!f || !f.type.startsWith("image/")) return;
+  ocrFile = f; runOcr.disabled = false; ocrErr.textContent = "";
+  const url = URL.createObjectURL(f);
+  preview.innerHTML = `<img src="${url}" alt="preview" />`;
+}
+
+drop.onclick = () => fileInput.click();
+fileInput.onchange = (e) => setFile(e.target.files[0]);
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); setFile(e.dataTransfer.files[0]); };
+window.addEventListener("paste", (e) => {
+  const item = [...e.clipboardData.items].find((i) => i.type.startsWith("image/"));
+  if (item) setFile(item.getAsFile());
+});
+
+runOcr.onclick = async () => {
+  if (!ocrFile) return;
+  runOcr.disabled = true; copyOcr.disabled = true; ocrErr.textContent = "";
+  ocrOut.innerHTML = `<span class="partial"><span class="spin"></span>Extracting… (may load OCR model first)</span>`;
+  setStatus("running OCR", true);
+  try {
+    const fd = new FormData(); fd.append("image", ocrFile);
+    const res = await fetch("/ocr", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "OCR failed");
+    ocrOut.innerHTML = `<span class="final">${escapeHtml(data.text || "(no text found)")}</span>`;
+    copyOcr.disabled = !data.text;
+  } catch (err) {
+    ocrOut.innerHTML = `<span class="partial">—</span>`;
+    ocrErr.textContent = err.message;
+  } finally {
+    runOcr.disabled = false; setStatus("idle", false);
+  }
+};
+copyOcr.onclick = () => copy(copyOcr, ocrOut.textContent.trim());
+
+// ---- shared
+function copy(btn, text) {
+  if (!text) return;
+  navigator.clipboard.writeText(text);
+  const old = btn.textContent; btn.textContent = "Copied";
+  setTimeout(() => (btn.textContent = old), 1200);
+}
+</script>
+</body>
+</html>
